@@ -102,7 +102,7 @@ platform :ios do
     File.write(out, "profile=#{name}\n", mode: "a") if out
   end
 
-  desc "Write the age in days of the newest TestFlight build to $TESTFLIGHT_AGE_FILE"
+  desc "Write the age in days of the newest TestFlight build (in the first external group, if set) to $TESTFLIGHT_AGE_FILE"
   desc "Used by the scheduled workflow to refresh the build before TestFlight's 90-day expiry."
   lane :testflight_age do
     key = asc_key
@@ -111,8 +111,20 @@ platform :ios do
     app = Spaceship::ConnectAPI::App.find(CredentialsManager::AppfileConfig.try_fetch_value(:app_identifier))
     UI.user_error!("App not found on App Store Connect") unless app
 
+    # With external groups configured, measure the newest build the first of them has:
+    # that is what people on the public TestFlight link get, and an internal-only upload
+    # must not reset the clock for them.
+    filter = { app: app.id }
+    group_name = ENV["TESTFLIGHT_GROUPS"].to_s.split(",").map(&:strip).reject(&:empty?).first
+    if group_name
+      group = app.get_beta_groups(filter: { name: group_name }).find { |g| g.name == group_name }
+      UI.user_error!("TestFlight group '#{group_name}' not found") unless group
+      filter[:betaGroups] = group.id
+      UI.message("Checking the newest build in group '#{group_name}'")
+    end
+
     # One page of one build, newest upload first.
-    latest = Spaceship::ConnectAPI.get_builds(filter: { app: app.id }, includes: "preReleaseVersion", sort: "-uploadedDate", limit: 1).to_models.first
+    latest = Spaceship::ConnectAPI.get_builds(filter: filter, includes: "preReleaseVersion", sort: "-uploadedDate", limit: 1).to_models.first
     days =
       if latest.nil? || latest.uploaded_date.to_s.empty?
         UI.important("No TestFlight builds found")

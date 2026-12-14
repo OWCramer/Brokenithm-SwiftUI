@@ -98,6 +98,9 @@ jobs:
           ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
           FASTLANE_SKIP_UPDATE_CHECK: "1"
           FASTLANE_HIDE_CHANGELOG: "1"
+          # With external groups set, the age that matters is the newest build that group
+          # (the public TestFlight link) actually has, not an internal-only upload.
+          TESTFLIGHT_GROUPS: ${{ vars.TESTFLIGHT_GROUPS }}
           # Monthly schedule + 50 days means the live build is at most ~81 days old when
           # it is replaced, safely inside TestFlight's 90-day limit.
           MAX_BUILD_AGE_DAYS: "50"
@@ -327,8 +330,11 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
           # Blank for an internal-only run, which is what makes pilot skip external groups.
-          # Scheduled runs always distribute externally (inputs.external is empty, not 'false').
-          TESTFLIGHT_GROUPS: ${{ inputs.external != false && vars.TESTFLIGHT_GROUPS || '' }}
+          # Scheduled runs always distribute externally. This must test the event name:
+          # on a schedule inputs.external is null, and in Actions expressions
+          # `null != false` is false (both coerce to 0), which silently made every
+          # scheduled build internal-only.
+          TESTFLIGHT_GROUPS: ${{ (github.event_name == 'schedule' || inputs.external) && vars.TESTFLIGHT_GROUPS || '' }}
           FASTLANE_SKIP_UPDATE_CHECK: "1"
           FASTLANE_HIDE_CHANGELOG: "1"
         run: |
