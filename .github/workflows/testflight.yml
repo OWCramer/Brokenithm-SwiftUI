@@ -1,7 +1,9 @@
 name: TestFlight
 
 # Archives a signed build and uploads it to TestFlight, then hands it to the tester
-# groups. Runs on the 1st of every month, or on demand from the Actions tab.
+# groups. Runs on the 1st of every month, or on demand from the Actions tab. A scheduled
+# run uploads when there were commits in the last month OR the newest TestFlight build
+# is 50+ days old, so the public build never reaches TestFlight's 90-day expiry.
 #
 # Signing follows the same shape as the AzuraCast Radio pipeline: the archive is signed
 # MANUALLY with an Apple Distribution certificate from secrets, and the App Store
@@ -47,6 +49,7 @@ on:
 
 permissions:
   contents: read
+  actions: write   # only for the keep-alive step at the end; see there
 
 # Never cancel a build in flight: concurrent runs would race on build numbers.
 concurrency:
@@ -75,20 +78,54 @@ jobs:
         with:
           fetch-depth: 0   # full history so we can read tags and commit dates
 
+      # Ruby comes first because the gate below asks App Store Connect, through fastlane,
+      # how old the newest TestFlight build is.
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+
+      # Upload when there are new commits, or when the newest TestFlight build is getting
+      # old. TestFlight builds expire 90 days after upload, so a quiet repo still gets a
+      # fresh build before the current one runs out. Checking the build's age (rather than
+      # commit dates alone) also counts builds uploaded by hand from Xcode.
       - name: Decide whether a new build is needed
         id: gate
         env:
           FORCE: ${{ inputs.force }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          FASTLANE_HIDE_CHANGELOG: "1"
+          # Monthly schedule + 50 days means the live build is at most ~81 days old when
+          # it is replaced, safely inside TestFlight's 90-day limit.
+          MAX_BUILD_AGE_DAYS: "50"
         run: |
           set -euo pipefail
           LAST_COMMIT="$(git log -1 --format=%ct HEAD)"
           CUTOFF="$(( $(date -u +%s) - 32*24*3600 ))"
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            echo "Manual run."; echo "run=true" >> "$GITHUB_OUTPUT"
-          elif (( LAST_COMMIT >= CUTOFF )); then
-            echo "Commits found in the last month."; echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Manual run."; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if (( LAST_COMMIT >= CUTOFF )); then
+            echo "Commits found in the last month."; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          AGE_FILE="$RUNNER_TEMP/testflight_age_days"
+          AGE=""
+          if TESTFLIGHT_AGE_FILE="$AGE_FILE" bundle exec fastlane ios testflight_age; then
+            AGE="$(cat "$AGE_FILE" 2>/dev/null || true)"
+          fi
+          if [[ -z "$AGE" ]]; then
+            # Fail open: building and failing loudly beats silently letting the build expire.
+            echo "::warning::Could not read the newest TestFlight build's age; building anyway."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif (( AGE >= MAX_BUILD_AGE_DAYS )); then
+            echo "No new commits, but the newest TestFlight build is $AGE days old; refreshing it before it expires."
+            echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No commits in the last 32 days; skipping TestFlight upload."
+            echo "No new commits and the newest TestFlight build is only $AGE days old; skipping."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -118,12 +155,6 @@ jobs:
         run: |
           xcodebuild -version
           echo "iOS SDK: $(xcodebuild -showsdks | awk '/iphoneos/{print $NF}' | tail -1)"
-
-      - uses: ruby/setup-ruby@v1
-        if: steps.gate.outputs.run == 'true'
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
 
       - name: Ensure xcbeautify
         if: steps.gate.outputs.run == 'true'
@@ -326,3 +357,16 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
           rm -rf ~/private_keys "$RUNNER_TEMP/export" "$RUNNER_TEMP/$SCHEME.xcarchive" 2>/dev/null || true
+
+      # GitHub switches off scheduled workflows in public repos after 60 days without
+      # repository activity, which is exactly the quiet stretch this workflow exists for.
+      # Re-enabling the workflow through the API on each scheduled run resets that clock
+      # (the same approach as the keepalive-workflow action), with no commits needed.
+      - name: Keep the monthly schedule alive
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/testflight.yml/enable" \
+            && echo "Schedule kept alive." \
+            || echo "::warning::Could not refresh the workflow's enabled state; re-enable it from the Actions tab if GitHub disables it."

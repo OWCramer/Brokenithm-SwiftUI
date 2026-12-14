@@ -2,6 +2,7 @@ default_platform(:ios)
 
 require "base64"
 require "openssl"
+require "time"
 
 # The .p8 secret may be stored either as the raw PEM text or base64-encoded; accept both.
 def asc_key
@@ -99,6 +100,32 @@ platform :ios do
     # The Export step names the same profile in ExportOptions.plist.
     out = ENV["GITHUB_OUTPUT"]
     File.write(out, "profile=#{name}\n", mode: "a") if out
+  end
+
+  desc "Write the age in days of the newest TestFlight build to $TESTFLIGHT_AGE_FILE"
+  desc "Used by the scheduled workflow to refresh the build before TestFlight's 90-day expiry."
+  lane :testflight_age do
+    key = asc_key
+    Spaceship::ConnectAPI.token = Spaceship::ConnectAPI::Token.from(hash: key)
+
+    app = Spaceship::ConnectAPI::App.find(CredentialsManager::AppfileConfig.try_fetch_value(:app_identifier))
+    UI.user_error!("App not found on App Store Connect") unless app
+
+    # One page of one build, newest upload first.
+    latest = Spaceship::ConnectAPI.get_builds(filter: { app: app.id }, includes: "preReleaseVersion", sort: "-uploadedDate", limit: 1).to_models.first
+    days =
+      if latest.nil? || latest.uploaded_date.to_s.empty?
+        UI.important("No TestFlight builds found")
+        9999
+      else
+        uploaded = Time.parse(latest.uploaded_date.to_s)
+        age = ((Time.now - uploaded) / 86_400).floor
+        UI.message("Newest build #{latest.app_version} (#{latest.version}) was uploaded #{uploaded.utc} (#{age} days ago)")
+        age
+      end
+
+    path = ENV["TESTFLIGHT_AGE_FILE"].to_s
+    File.write(path, days.to_s) unless path.empty?
   end
 
   desc "Upload a built IPA to TestFlight and hand it to the tester groups"

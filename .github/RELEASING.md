@@ -5,7 +5,7 @@ Two GitHub Actions workflows live in this folder:
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
 | `workflows/release-ipa.yml` | Publishing a GitHub release (or manual run) | Builds an unsigned Release IPA, uploads it as a workflow artifact and attaches it to the release. The version comes from the tag (`v1.2.3` → `1.2.3`). No secrets required. |
-| `workflows/testflight.yml` | 1st of each month at 14:00 UTC (or manual run) | Archives a signed build and uploads it to App Store Connect / TestFlight. Skips automatically if there were no commits in the last month (tick *force* on a manual run to override). |
+| `workflows/testflight.yml` | 1st of each month at 14:00 UTC (or manual run) | Archives a signed build and uploads it to App Store Connect / TestFlight. On scheduled runs, uploads when there were commits in the last month or the newest TestFlight build is 50 or more days old, so the build is replaced before TestFlight's 90-day expiry. Manual runs always upload. |
 
 ## Cutting a release
 
